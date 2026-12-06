@@ -29,7 +29,17 @@ CMD_EXPENDABLES = 0x22  # filter life %
 CMD_DAMPER = 0x26
 CMD_BSS = 0x29
 CMD_NIGHT = 0x32
+CMD_PROGRAM_DATA = 0x42
 # turbo is program 4 (CmdMode 0x01), not a standalone opcode on this device
+
+# CmdProgramData (0x42): per-program settings. Wire payload (after the opcode) is
+# [program:1][fields...], one frame per program, fields little-endian in catalog
+# order (Hommyn 1.20.2: CmdProgramData.fromRawPayload, programs level = 1).
+# Field layout from the type-69 catalog's params.program_data; all are 1 byte.
+PROGRAM_DATA_FIELDS: dict[int, tuple[str, ...]] = {
+    0: ("heater_installed", "co2_installed"),
+    1: ("turn_on", "night_speed", "damper_state"),
+}
 
 
 def _u8(p):
@@ -83,10 +93,24 @@ DECODERS: dict[int, tuple[str, callable]] = {
 }
 
 
-def decode_state(frames: dict[int, bytes]) -> dict[str, object]:
-    """Turn {opcode: payload} into {state_key: value}."""
+def decode_program_data(program: int, payload: bytes) -> dict[str, int]:
+    """Decode one CmdProgramData frame body (the bytes after the program byte)."""
+    fields = PROGRAM_DATA_FIELDS.get(program, ())
+    return {name: payload[i] for i, name in enumerate(fields) if i < len(payload)}
+
+
+def decode_state(frames: dict[int | tuple[int, int], bytes]) -> dict[str, object]:
+    """Turn {opcode: payload} into {state_key: value}.
+
+    CmdProgramData frames are keyed (CMD_PROGRAM_DATA, program) because the
+    device sends one per program; see device._pump.
+    """
     out: dict[str, object] = {}
     for cmd, payload in frames.items():
+        if isinstance(cmd, tuple):
+            if cmd[0] == CMD_PROGRAM_DATA:
+                out.update(decode_program_data(cmd[1], payload))
+            continue
         if cmd in DECODERS:
             key, dec = DECODERS[cmd]
             try:

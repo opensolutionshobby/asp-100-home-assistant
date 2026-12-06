@@ -130,8 +130,11 @@ Common opcodes:
 | `0x16` | CO₂ | 2 bytes |
 | `0x20` | PM2.5 | 2 bytes |
 | `0x22` | Filter life | 1 byte % |
-| `0x07` | Error | 1 byte |
+| `0x07` | Error | 1 byte (0 = none; see below) |
+| `0x1C` | Backlight = "auto-off LED indication" | 1 byte bool |
+| `0x09` | Volume = button sound | 1 byte bool |
 | `0x1E` | Child lock | 1 byte bool |
+| `0x42` | Program data (per-program settings) | `[program:1][fields…]`, see below |
 | `0x00` | Handshake | see §4 |
 | `0x80` | TimeSync | see §4 |
 | `0xFF` | Ping (keepalive) | empty |
@@ -143,6 +146,26 @@ byte1 = round(fraction * 100); bit 7 (0x80) set => negative
 value = (byte0 + (byte1 & 0x7F)/100) * (byte1 & 0x80 ? -1 : +1)
 ```
 e.g. `22.5 °C` → `16 32`; `-3.2 °C` → `03 A0`.
+
+**Program data (`0x42`):** one frame per program. The first byte is the program
+number, followed by that program's fields, packed little-endian in a fixed order.
+On the ASP-100 every field is 1 byte:
+
+| program | fields, in order |
+|--------:|------------------|
+| 0 | `heater_installed`, `co2_installed` |
+| 1 | `turn_on`, `night_speed` (1–3), `damper_state` |
+
+e.g. `42 00 01 00` = program 0, heater installed, no CO₂ sensor.
+`heater_installed` / `co2_installed` are set by the device's own
+**Self-diagnostics** (panel buttons 1+2+3 for 5 s in standby) and are cleared by
+a factory reset. With `heater_installed = 0` the firmware ignores the target
+temperature and switches the unit off when the inlet air drops below +5 °C.
+
+**Error (`0x07`):** the vendor catalog lists codes 1, 2, 4, 8, 16, which match
+the manual's E1–E5 (one bit per error): CO₂ above 3500 ppm, overheating above
+50 °C, airflow temperature sensor fault, motor fault, inlet valve fault. The
+device detects and handles these itself; clients only display them.
 
 ## 6. Programs (operating modes)
 
@@ -159,6 +182,10 @@ The breezer's operating mode is selected via `cmd = 0x01`:
 
 So "power off" is `cmd 0x01 → 0`, and "turbo" is `cmd 0x01 → 4` (not a fan speed
 and not a separate opcode). Fan speed (`0x0F`) is meaningful in Manual.
+
+The vendor app changes the target temperature (`0x02`) together with
+program 1 (Manual). The catalog allows a target of 5–25 °C in Manual, Auto,
+Night and Fan, none in Turbo, and 0 in Off.
 
 ## 7. SoftAP onboarding + Wi-Fi provisioning
 

@@ -42,6 +42,9 @@
     "binary_sensor": {
       "error": {
         "name": "Неисправность"
+      },
+      "heater_installed": {
+        "name": "Нагреватель установлен"
       }
     },
     "switch": {
