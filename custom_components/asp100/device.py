@@ -13,6 +13,7 @@ import struct
 import threading
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 
 from zeroconf import ServiceBrowser, ServiceListener, Zeroconf
 
@@ -44,6 +45,26 @@ class DeviceUnavailable(Exception):
 
 class DeviceBusy(Exception):
     """Another session is in flight. The device is NOT known to be offline."""
+
+
+@dataclass(frozen=True)
+class WriteResult:
+    """What the device sent back while we drained the session after a write.
+
+    `state` holds every frame received in that window, decoded like a poll (it
+    is a partial state: merge it, don't replace). `echo` is the raw payload the
+    device reported for the opcode we wrote, or None if it didn't report it.
+    """
+
+    cmd: int
+    state: dict[str, object]
+    echo: bytes | None
+    sent: bytes
+
+    @property
+    def confirmed(self) -> bool:
+        """The device reported exactly the value we wrote."""
+        return self.echo == self.sent
 
 
 def _discover(mac: str, timeout: float = 6.0) -> dict | None:
@@ -222,7 +243,9 @@ class Asp100Device:
             sock.close()
             raise
 
-    def _pump(self, sock, sess, dest, duration, frames) -> None:
+    def _pump(self, sock, sess, dest, duration, frames, stop_on=None) -> None:
+        """Collect state frames for up to `duration` s. `stop_on` = (cmd, payload):
+        return early once that exact frame arrives (a confirmed write echo)."""
         end = time.time() + duration
         sock.settimeout(0.5)
         while time.time() < end:
@@ -238,12 +261,15 @@ class Asp100Device:
                 continue
             sock.sendto(sess.build_ack(seq), dest)
             cmd, payload = inner[0], inner[1:]
+            _LOGGER.debug("%s rx cmd=0x%02X payload=%s", self._mac, cmd, payload.hex())
             if cmd == CMD_PROGRAM_DATA and payload:
                 # One frame per program ([program][fields]); keyed by program so
                 # program 1's frame doesn't overwrite program 0's.
                 frames[(cmd, payload[0])] = payload[1:]
             else:
                 frames[cmd] = payload
+            if stop_on is not None and (cmd, payload) == stop_on:
+                return
 
     # ---- public API (call via executor) ----
     def read_state(self, listen: float, tz_offset_minutes: int) -> dict[str, object]:
@@ -261,27 +287,50 @@ class Asp100Device:
             finally:
                 sock.close()
 
-    def _write(self, cmd: int, payload: bytes) -> None:
+    def _write(self, cmd: int, payload: bytes) -> WriteResult:
+        """Send one command and return what the device reports back.
+
+        Observed on fw 1.38: on every session the device first pushes its full
+        state (including the *old* value of the opcode we are writing), then the
+        new value ~0.5 s after our command. The last frame per opcode wins, so
+        the drain below doubles as the confirmation; it stops as soon as the
+        exact echo arrives, else after 1 s. Callers can update state from it
+        instead of opening a second session to re-read.
+        """
         with self._session_lock(WRITE_LOCK_TIMEOUT):
             sock, sess, dest, seq = self._open_session()
             try:
                 sock.sendto(sess.build_cmd(cmd, payload, seq), dest)
-                time.sleep(0.3)
-                self._pump(sock, sess, dest, 1.0, {})  # drain echo
+                _LOGGER.debug("%s tx cmd=0x%02X payload=%s", self._mac, cmd, payload.hex())
+                frames: dict[int | tuple[int, int], bytes] = {}
+                self._pump(sock, sess, dest, 1.0, frames, stop_on=(cmd, payload))
             finally:
                 sock.close()
+        result = WriteResult(
+            cmd=cmd, state=decode_state(frames), echo=frames.get(cmd), sent=payload
+        )
+        if result.echo is None:
+            _LOGGER.debug("%s: no echo for cmd=0x%02X", self._mac, cmd)
+        elif not result.confirmed:
+            # Not raised: the device is the source of truth (it may clamp a value
+            # or ignore it in the current program). The caller shows what it says.
+            _LOGGER.warning(
+                "%s: wrote cmd=0x%02X payload=%s but the device reports %s",
+                self._mac, cmd, payload.hex(), result.echo.hex(),
+            )
+        return result
 
-    def set_speed(self, value: int) -> None:
-        self._write(CMD_SPEED, bytes([value & 0xFF]))
+    def set_speed(self, value: int) -> WriteResult:
+        return self._write(CMD_SPEED, bytes([value & 0xFF]))
 
-    def set_mode(self, value: int) -> None:
+    def set_mode(self, value: int) -> WriteResult:
         """Select operating program via CmdMode (0x01): 0=Off,1=Manual,2=Auto,
         3=Night,4=Turbo,5=Fan. Turbo is program 4 (firmware ~15 min timer)."""
-        self._write(CMD_MODE, bytes([value & 0xFF]))
+        return self._write(CMD_MODE, bytes([value & 0xFF]))
 
-    def set_target_temperature(self, value: float) -> None:
-        self._write(CMD_TARGET_TEMPERATURE, encode_temp(value))
+    def set_target_temperature(self, value: float) -> WriteResult:
+        return self._write(CMD_TARGET_TEMPERATURE, encode_temp(value))
 
-    def set_bool(self, cmd: int, on: bool) -> None:
+    def set_bool(self, cmd: int, on: bool) -> WriteResult:
         """Generic on/off for boolean features (child lock, ionization, …)."""
-        self._write(cmd, bytes([1 if on else 0]))
+        return self._write(cmd, bytes([1 if on else 0]))
