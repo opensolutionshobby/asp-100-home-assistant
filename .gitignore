@@ -11,3 +11,9 @@ __pycache__/
 
 # --- agent working notes (references local decompile; not for release) ---
 CLAUDE.md
+
+# --- vendor app + reverse-engineering artifacts (proprietary; local only) ---
+*.apk
+jadx_out/
+Hommyn_extracted/
+docs/*.pdf
