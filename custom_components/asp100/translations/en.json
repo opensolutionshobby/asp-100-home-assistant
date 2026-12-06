@@ -30,7 +30,8 @@
       "filter": { "name": "Filter life" }
     },
     "binary_sensor": {
-      "error": { "name": "Fault" }
+      "error": { "name": "Fault" },
+      "heater_installed": { "name": "Heater installed" }
     },
     "switch": {
       "child_lock": { "name": "Child lock" },

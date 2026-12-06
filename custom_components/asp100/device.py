@@ -18,6 +18,7 @@ from zeroconf import ServiceBrowser, ServiceListener, Zeroconf
 
 from .commands import (
     CMD_MODE,
+    CMD_PROGRAM_DATA,
     CMD_SPEED,
     CMD_TARGET_TEMPERATURE,
     decode_state,
@@ -236,7 +237,13 @@ class Asp100Device:
             if ftype != TYPE_CMD or not inner:
                 continue
             sock.sendto(sess.build_ack(seq), dest)
-            frames[inner[0]] = inner[1:]
+            cmd, payload = inner[0], inner[1:]
+            if cmd == CMD_PROGRAM_DATA and payload:
+                # One frame per program ([program][fields]); keyed by program so
+                # program 1's frame doesn't overwrite program 0's.
+                frames[(cmd, payload[0])] = payload[1:]
+            else:
+                frames[cmd] = payload
 
     # ---- public API (call via executor) ----
     def read_state(self, listen: float, tz_offset_minutes: int) -> dict[str, object]:
@@ -248,7 +255,7 @@ class Asp100Device:
             try:
                 stamp = struct.pack("<ih", int(time.time()), tz_offset_minutes)
                 sock.sendto(sess.build_cmd(CMD_TIMESYNC, stamp, seq), dest)
-                frames: dict[int, bytes] = {}
+                frames: dict[int | tuple[int, int], bytes] = {}
                 self._pump(sock, sess, dest, listen, frames)
                 return decode_state(frames)
             finally:
