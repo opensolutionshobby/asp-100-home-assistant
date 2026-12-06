@@ -8,7 +8,8 @@ from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
 from homeassistant.helpers import config_validation as cv
 
 from .const import CONF_HOST, CONF_MAC, CONF_TOKEN, DOMAIN
-from .device import Asp100Device, AuthError, DeviceUnavailable
+from .device import Asp100Device, AuthError, DeviceBusy, DeviceUnavailable
+from .util import tz_offset_minutes
 
 DATA_SCHEMA = vol.Schema(
     {
@@ -46,11 +47,16 @@ class Asp100ConfigFlow(ConfigFlow, domain=DOMAIN):
             if not errors:
                 device = Asp100Device(mac=mac, token=token, host=host)
                 try:
-                    # validate by authenticating + a quick state read
-                    await self.hass.async_add_executor_job(device.read_state, 2.0)
+                    # validate by authenticating + a quick state read. Hand the
+                    # device HA's UTC offset, not the container's (see coordinator).
+                    await self.hass.async_add_executor_job(
+                        device.read_state, 2.0, tz_offset_minutes(self.hass)
+                    )
                 except AuthError:
                     errors["base"] = "auth_failed"
-                except DeviceUnavailable:
+                except (DeviceUnavailable, DeviceBusy, OSError):
+                    # OSError: a recycled/wrong IP answers with ICMP unreachable
+                    # (ConnectionRefusedError), which is not a timeout.
                     errors["base"] = "cannot_connect"
                 except Exception:  # noqa: BLE001
                     errors["base"] = "unknown"

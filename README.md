@@ -75,7 +75,8 @@ pip install -r requirements.txt
 Then:
 
 1. **Factory-reset the breezer.** It stops joining your Wi-Fi and starts
-   broadcasting its own access point (e.g. `ONEAIR ASP-100`).
+   broadcasting its own access point (e.g. `ONEAIR ASP-100`). On the ASP-100
+   (fw 1.38) this is **hold buttons 2 + 3 together for ~15 s**, until the AP appears.
 2. **Join that access point** from your computer. (You'll have no internet while
    on it — that's fine.)
 3. **Confirm the device is visible** on the AP and note its details:
